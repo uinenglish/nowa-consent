@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<title>瓦助理 Nowa｜連接確認</title>
+<style>
+  :root { color-scheme: light; --fg:#111; --muted:#666; --line:#e5e5e5; --bg:#fafaf9; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+         background:var(--bg); color:var(--fg); font:16px/1.6 -apple-system, "Noto Sans TC", "PingFang TC", sans-serif; }
+  .card { width:min(420px, 92vw); background:#fff; border:1px solid var(--line); border-radius:24px; padding:28px 24px; box-shadow:0 8px 30px rgba(0,0,0,.05); }
+  .logo { width:52px; height:52px; border-radius:50%; background:#111; color:#fff; display:flex; align-items:center; justify-content:center; font-weight:600; letter-spacing:.02em; margin:0 auto 12px; }
+  h1 { font-size:20px; text-align:center; margin:0 0 4px; }
+  p.sub { text-align:center; color:var(--muted); font-size:14px; margin:0 0 20px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:12px 0 4px; }
+  input { width:100%; padding:12px 14px; border:1px solid var(--line); border-radius:14px; font-size:16px; outline:none; }
+  input:focus { border-color:#111; }
+  button { width:100%; padding:13px; border-radius:999px; border:0; font-size:15px; font-weight:600; cursor:pointer; margin-top:16px; }
+  .primary { background:#111; color:#fff; }
+  .ghost { background:#fff; color:#111; border:1px solid var(--line); margin-top:10px; }
+  .box { background:#f4f4f3; border-radius:16px; padding:14px 16px; font-size:14px; }
+  .box ul { margin:6px 0 0; padding-left:18px; }
+  .err { color:#b42318; font-size:14px; margin-top:12px; text-align:center; }
+  .hide { display:none; }
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="logo">Nowa</div>
+  <h1 id="title">連接瓦助理</h1>
+  <p class="sub" id="sub">讀取中…</p>
+
+  <!-- 登入 -->
+  <form id="login" class="hide" autocomplete="on">
+    <label for="user">帳號（例如 Susen0891）或 Email</label>
+    <input id="user" name="username" autocomplete="username" required />
+    <label for="pass">密碼</label>
+    <input id="pass" name="password" type="password" autocomplete="current-password" required />
+    <button class="primary" type="submit">登入</button>
+  </form>
+
+  <!-- 同意 -->
+  <section id="consent" class="hide">
+    <div class="box">
+      <strong id="client">Claude</strong> 想要連接你的瓦助理，可以：
+      <ul>
+        <li>看你的行程、待處理和健康紀錄</li>
+        <li>把做好的東西放進你的收件匣</li>
+        <li>幫你加行程、標成完成</li>
+      </ul>
+    </div>
+    <button class="primary" id="approve">允許</button>
+    <button class="ghost" id="deny">不要</button>
+  </section>
+
+  <p class="err" id="err"></p>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script>
+  // 公開資訊（跟 App 裡一樣）：專案網址＋可公開的 publishable key。沒有任何密碼寫在這裡。
+  const SUPABASE_URL = "https://mjawywvqgaxthwggdiru.supabase.co";
+  const PUBLISHABLE_KEY = "sb_publishable_HNUCFrw0iOZf7O-RsaUAKQ_qoukxCLd";
+  const sb = window.supabase.createClient(SUPABASE_URL, PUBLISHABLE_KEY, {
+    auth: { persistSession: true, storageKey: "nowa-consent" },
+  });
+  const $ = (id) => document.getElementById(id);
+  const show = (id) => { ["login", "consent"].forEach((x) => $(x).classList.toggle("hide", x !== id)); };
+  const fail = (msg) => { $("err").textContent = msg; };
+  const authorizationId = new URLSearchParams(location.search).get("authorization_id");
+
+  async function loadDetails() {
+    const { data, error } = await sb.auth.oauth.getAuthorizationDetails(authorizationId);
+    if (error) { fail("讀不到這次的連接請求，請回 Claude 重新按一次「連接」。"); return; }
+    // 已經同意過：直接回去
+    if (data && !data.authorization_id && (data.redirect_url || data.redirect_uri)) {
+      location.href = data.redirect_url || data.redirect_uri; return;
+    }
+    $("client").textContent = (data && data.client && data.client.name) || "Claude";
+    $("sub").textContent = "確認是你本人要連接";
+    show("consent");
+  }
+
+  async function start() {
+    if (!authorizationId) { $("sub").textContent = "這個頁面要從 Claude 的「連接」按鈕打開。"; return; }
+    const { data } = await sb.auth.getSession();
+    if (data && data.session) { await loadDetails(); return; }
+    $("sub").textContent = "先登入你的瓦助理帳號";
+    show("login");
+  }
+
+  $("login").addEventListener("submit", async (e) => {
+    e.preventDefault(); fail("");
+    let email = $("user").value.trim();
+    const password = $("pass").value;
+    if (!email.includes("@")) {
+      // 帳號名 → 登入用的 Email（跟 App 一樣走 nowa-auth）
+      const r = await fetch(`${SUPABASE_URL}/functions/v1/nowa-auth`, {
+        method: "POST",
+        headers: { "content-type": "application/json", apikey: PUBLISHABLE_KEY },
+        body: JSON.stringify({ action: "resolve", username: email }),
+      }).then((x) => x.json()).catch(() => null);
+      if (!r || !r.email) { fail("找不到這個帳號"); return; }
+      email = r.email;
+    }
+    const { error } = await sb.auth.signInWithPassword({ email, password });
+    if (error) { fail("帳號或密碼不對"); return; }
+    await loadDetails();
+  });
+
+  $("approve").addEventListener("click", async () => {
+    fail("");
+    const { data, error } = await sb.auth.oauth.approveAuthorization(authorizationId);
+    if (error || !data || !data.redirect_url) { fail("沒有成功，請回 Claude 重新按一次「連接」。"); return; }
+    location.href = data.redirect_url;
+  });
+  $("deny").addEventListener("click", async () => {
+    const { data } = await sb.auth.oauth.denyAuthorization(authorizationId);
+    if (data && data.redirect_url) location.href = data.redirect_url;
+    else $("sub").textContent = "已取消，可以關掉這頁。";
+  });
+
+  start().catch(() => fail("發生錯誤，請重新整理。"));
+</script>
+</body>
+</html>
